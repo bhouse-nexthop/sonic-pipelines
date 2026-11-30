@@ -25,6 +25,16 @@
       "minimumReleaseAge": "7 days"
     },
     {
+      "description": "A digest or pin update usually carries no release timestamp, so the wait above would hold its pull request forever. Without a timestamp it is proposed without the wait. A digest follows a tag the workflow already uses, and a pin records the commit it already runs",
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "The deb datasource reports no release timestamp, so the wait above would hold a deb package, such as docker-ce or containerd.io, forever. It is proposed without the wait",
+      "matchDatasources": ["deb"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
       "description": "Pin GitHub Actions and reusable workflows to a commit digest. Semgrep's blocking github-actions-mutable-action-tag rule fails every changed uses: line that names a tag",
       "matchManagers": ["github-actions"],
       "matchDepTypes": ["action", "workflow"],
