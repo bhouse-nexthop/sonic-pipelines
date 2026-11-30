@@ -35,6 +35,17 @@
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
     {
+      "description": "A requirements lock file, such as requirements_lock.txt, is generated from another file, often requirements.in, which Renovate does not read. Bumping a pin in the lock alone leaves the two disagreeing until the next regeneration, and Renovate's pip-compile manager cannot regenerate them, because it rejects options they use, such as --python-version. Lock files are left alone",
+      "matchManagers": ["pip_requirements"],
+      "matchFileNames": ["**/*lock*.txt"],
+      "enabled": false
+    },
+    {
+      "description": "Widen a setup.py or pyproject.toml range to admit the new release, keeping its lower bound. Replacing it, such as click>=8.0, <8.2 with >=8.5, <8.6, would drop the version Debian ships and the Python versions the old releases support",
+      "matchManagers": ["pip_setup", "pep621"],
+      "rangeStrategy": "widen"
+    },
+    {
       "description": "Pin GitHub Actions and reusable workflows to a commit digest. Semgrep's blocking github-actions-mutable-action-tag rule fails every changed uses: line that names a tag",
       "matchManagers": ["github-actions"],
       "matchDepTypes": ["action", "workflow"],
