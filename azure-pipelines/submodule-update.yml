@@ -136,6 +136,33 @@ jobs:
 
             git add $path
             git commit -s -m "[submodule] Update submodule $module_name to the latest HEAD automatically" || continue
+            # The Bazel build pins a SHA-256 for every Go module ZIP in
+            # tools/bazel/go/go.zip.sums.json. A Go module change in a submodule
+            # that Bazel reads needs that lock refreshed in the same PR.
+            if [[ -x tools/bazel/go-lock ]] && grep -Fxq -- "$path" tools/bazel/submodule_paths 2>/dev/null \
+                && git -C "$path" diff --name-only "$head" "$submodule_head" | grep -Eq '(^|/)(go\.(mod|sum|work|work\.sum|bazel\.work)|MODULE\.bazel|[^/]*\.MODULE\.bazel)$'; then
+              # go-lock runs Bazel; .bazelversion picks the release. Inside the
+              # if condition set -e is off, so each step is chained with &&.
+              ensure_bazel() {
+                command -v bazel >/dev/null && return 0
+                mkdir -p "$HOME/bin" \
+                  && curl -fsSL -o "$HOME/bin/bazel" https://github.com/bazelbuild/bazelisk/releases/download/v1.29.0/bazelisk-linux-amd64 \
+                  && echo "5a408715e932c0250d28bd84555f12edbf70117de42f9181691c736eacc4a992  $HOME/bin/bazel" | sha256sum -c - \
+                  && chmod +x "$HOME/bin/bazel" \
+                  && export PATH="$HOME/bin:$PATH"
+              }
+              if ensure_bazel && bash tools/bazel/ci/prepare_image_submodules.sh --bazel-only && tools/bazel/go-lock; then
+                if ! git diff --quiet -- tools/bazel/go/go.zip.sums.json; then
+                  git add tools/bazel/go/go.zip.sums.json
+                  git commit --amend --no-edit
+                fi
+              else
+                echo "##vso[task.logissue type=error]go-lock failed for $path; the PR updates only the submodule, so its Bazel Go builds will fail on missing Go ZIP digests"
+                echo "##vso[task.complete result=SucceededWithIssues;]"
+                body+=$'\n'"Note: \`tools/bazel/go-lock\` failed in the submodule update pipeline, so \`tools/bazel/go/go.zip.sums.json\` was not refreshed."$'\n'
+                git checkout -- tools/bazel/go/go.zip.sums.json
+              fi
+            fi
             git push mssonicbld HEAD:$pr_branch -f
             label=""
             echo $(automerge_branches) | grep ${{ branch }} && label=",automerge"
@@ -148,6 +175,9 @@ jobs:
               echo $result | grep "https://github.com/sonic-net/sonic-buildimage/pull/"
             fi
             git reset HEAD~ --hard
+            # Put the submodule back on its recorded commit, so a later go-lock
+            # run only sees that later submodule's update.
+            git submodule update -- "$path"
             sleep $(INTERVAL)
           fi
         done < <(git submodule status -- "${submodules[@]}")
