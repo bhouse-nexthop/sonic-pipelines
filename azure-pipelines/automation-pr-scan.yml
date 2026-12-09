@@ -79,6 +79,23 @@ jobs:
           jq -c --argjson required "$2" '[ (. // [])[]
             | select((.name // .context // "") as $n | $required | index([$n]) != null) ]' <<< "$1"
         }
+        # Sets $required to the JSON list of status checks branch $2 of repo $1 requires: classic branch
+        # protection and repository rulesets together. Cached per branch for the run, so it sets a
+        # variable rather than printing (a command substitution would drop the cache). Fails when
+        # either can't be read.
+        declare -A required_cache=()
+        required_checks() {
+          local key="$1|$2" classic rules
+          if [[ -z ${required_cache[$key]+x} ]]; then
+            classic=$(gh api "repos/$1/branches/$2" --jq '.protection.required_status_checks.contexts // []') || return 1
+            rules=$(gh api "repos/$1/rules/branches/$2" --paginate \
+              --jq '[ .[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context ]') \
+              || return 1
+            rules=$(jq -sc 'add // []' <<< "$rules")
+            required_cache[$key]=$(jq -nc --argjson a "$classic" --argjson b "$rules" '$a + $b | unique')
+          fi
+          required=${required_cache[$key]}
+        }
         # Renovate PRs merge without a reviewer. gh pr merge --admin can bypass the base branch's
         # required checks, so they are evaluated here. Prints true only when every required check is
         # present and has completed successfully: a required check missing, still running, timed out
@@ -394,14 +411,12 @@ jobs:
               set -x
               pr_success=true
               # Only the required checks have to pass (see gating_checks), and each must be present.
-              if ! required=$(gh api "repos/$repo/branches/$(echo $pr | jq -r .baseRefName)" \
-                  --jq '.protection.required_status_checks.contexts // []'); then
+              if ! required_checks "$repo" "$(echo $pr | jq -r .baseRefName)"; then
                 echo "Cannot read the required checks of $url's base branch" >> failure_prs.log
                 required=null
                 pr_success=false
               fi
               [[ $required == null ]] && checks='[]' || checks=$(gating_checks "$all_checks" "$required")
-              cc=$(echo $checks | jq length)
               # No checks at all, e.g. just after a force-push, is not a pass.
               [[ $(echo $all_checks | jq length) -gt 0 ]] || pr_success=false
               if [[ $required != null ]] && ! jq -e --argjson required "$required" \
@@ -417,18 +432,19 @@ jobs:
               fi
               sonic_build_failure=false
               check_name=''
+              cc=$(echo $all_checks | jq length)
+              # Every check is looked at for the retry and notifications below; only a required one
+              # decides whether the PR merges.
               for ((j=0; j<$cc; j++)); do
                 set +x
-                check=$(echo $checks | jq .[$j])
+                check=$(echo $all_checks | jq .[$j])
                 check_name=$(echo $check | jq -r '.name // .context // ""')
                 echo $check | jq [.name,.status,.conclusion]
-                if echo $check | jq .status -r | grep -i -e queued > /dev/null; then
-                  pr_success=false
-                  continue
-                fi
+                is_required=false
+                [[ $required != null ]] && jq -e --arg n "$check_name" 'index([$n]) != null' <<< "$required" > /dev/null \
+                  && is_required=true
                 # A timed-out build is retried and reported like a failed one.
                 if echo $check | jq .conclusion -r | grep -i -e failure -e cancelled -e timed_out > /dev/null; then
-                  pr_success=false
                   if echo $check_name | grep -i -e "Azure.sonic" -e "sonic-net.sonic" | grep -v '('; then
                     sonic_build_failure=true
                   fi
@@ -436,11 +452,10 @@ jobs:
                   # check ms_
                     $operate && [[ $date_3d_ago > $(echo $check | jq -r .startedAt) ]] && comment_pr "$url" "@liushilongbuaa, please check $check_name"
                   fi
-                  continue
                 fi
-                # A gating check still running, timed out or needing action, or a commit status other
-                # than success, is not a pass either: merge only once every gating check has passed.
-                if ! echo "$check" | jq -e 'if .__typename == "StatusContext" then .state == "SUCCESS"
+                # A required check still queued or running, timed out or needing action, or a required
+                # commit status other than success, is not a pass.
+                if $is_required && ! echo "$check" | jq -e 'if .__typename == "StatusContext" then .state == "SUCCESS"
                     else .status == "COMPLETED" and (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED")) end' > /dev/null; then
                   pr_success=false
                 fi
