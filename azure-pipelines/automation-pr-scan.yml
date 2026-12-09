@@ -72,12 +72,17 @@ jobs:
             comment_pr "$pr_url" "$message"
           fi
         }
-        # The checks a merge has to pass: exactly the base branch's required checks, as the repository
-        # sets them. Every other check's result is ignored, but the scan still waits for it to finish.
+        # The checks a merge has to pass: the base branch's required checks, as the repository sets them.
+        # Every other check's result is ignored, but the scan still waits for it to finish. A branch that
+        # requires no checks has stated no policy, so there every check has to pass except those named
+        # OPTIONAL or vulnerability scan, and DCO, which reports ACTION_REQUIRED on cherry-picks of
+        # unsigned commits.
         # $1 is the statusCheckRollup, $2 the JSON list of required contexts. Prints the gating checks.
         gating_checks() {
           jq -c --argjson required "$2" '[ (. // [])[]
-            | select((.name // .context // "") as $n | $required | index([$n]) != null) ]' <<< "$1"
+            | (.name // .context // "") as $n
+            | select(if ($required | length) > 0 then $required | index([$n]) != null
+                else $n | test("OPTIONAL|vulnerability scan|^DCO$"; "i") | not end) ]' <<< "$1"
         }
         # Sets $required to the JSON list of status checks branch $2 of repo $1 requires: classic branch
         # protection and repository rulesets together. Cached per branch for the run, so it sets a
@@ -441,7 +446,7 @@ jobs:
                 check_name=$(echo $check | jq -r '.name // .context // ""')
                 echo $check | jq [.name,.status,.conclusion]
                 is_required=false
-                [[ $required != null ]] && jq -e --arg n "$check_name" 'index([$n]) != null' <<< "$required" > /dev/null \
+                jq -e --arg n "$check_name" 'any(.[]; (.name // .context // "") == $n)' <<< "$checks" > /dev/null \
                   && is_required=true
                 # A timed-out build is retried and reported like a failed one.
                 if echo $check | jq .conclusion -r | grep -i -e failure -e cancelled -e timed_out > /dev/null; then
@@ -453,8 +458,8 @@ jobs:
                     $operate && [[ $date_3d_ago > $(echo $check | jq -r .startedAt) ]] && comment_pr "$url" "@liushilongbuaa, please check $check_name"
                   fi
                 fi
-                # A required check still queued or running, timed out or needing action, or a required
-                # commit status other than success, is not a pass.
+                # A gating check (see gating_checks) still queued or running, timed out or needing action,
+                # or a gating commit status other than success, is not a pass.
                 if $is_required && ! echo "$check" | jq -e 'if .__typename == "StatusContext" then .state == "SUCCESS"
                     else .status == "COMPLETED" and (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED")) end' > /dev/null; then
                   pr_success=false
